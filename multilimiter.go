@@ -19,7 +19,7 @@ func (m *MultiLimiter) Add(limit float64, interval time.Duration) *MultiLimiter 
 	return m
 }
 
-func (m *MultiLimiter) Wait(ctx context.Context, n int) error {
+func (m *MultiLimiter) Wait(ctx context.Context) error {
 	return m.Wait(ctx, 1)
 }
 
