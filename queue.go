@@ -39,7 +39,11 @@ func (pq *PriorityQueue[T]) Pop() any {
 	return item
 }
 
-type DelayQueue[T comparable] struct {
+type Equaler[T any] interface {
+	Equal(T) bool
+}
+
+type DelayQueue[T Equaler[T]] struct {
 	mu     sync.Mutex
 	pq     PriorityQueue[T]
 	wakeup chan struct{}
@@ -48,7 +52,7 @@ type DelayQueue[T comparable] struct {
 	wg     sync.WaitGroup
 }
 
-func NewDelayQueue[T comparable](output chan<- T) *DelayQueue[T] {
+func NewDelayQueue[T Equaler[T]](output chan<- T) *DelayQueue[T] {
 	dq := &DelayQueue[T]{
 		wakeup: make(chan struct{}, 1),
 		output: output,
@@ -127,10 +131,20 @@ func (dq *DelayQueue[T]) Push(value T, delay time.Duration) {
 func (dq *DelayQueue[T]) Update(value T, delay time.Duration) bool {
 	dq.mu.Lock()
 	for index, item := range dq.pq {
-		if item.Value == value {
+		if item.Value.Equal(value) {
 			item.Deadline = time.Now().Add(delay)
 			heap.Fix(&dq.pq, index)
+			isFirst := item.index == 0
 			dq.mu.Unlock()
+
+			if isFirst {
+				select {
+				case dq.wakeup <- struct{}{}:
+					// no-op
+				default:
+					// will already wakeup
+				}
+			}
 			return true
 		}
 	}
@@ -141,7 +155,7 @@ func (dq *DelayQueue[T]) Update(value T, delay time.Duration) bool {
 func (dq *DelayQueue[T]) Remove(value T) bool {
 	dq.mu.Lock()
 	for index, item := range dq.pq {
-		if item.Value == value {
+		if item.Value.Equal(value) {
 			heap.Remove(&dq.pq, index)
 			dq.mu.Unlock()
 			return true
@@ -152,18 +166,20 @@ func (dq *DelayQueue[T]) Remove(value T) bool {
 }
 
 // Stop stops the delay queue and returns all items still in queue (sorted by deadline).
-func (dq *DelayQueue[T]) Stop() []T {
+func (dq *DelayQueue[T]) Stop() ([]T, []time.Time) {
 	close(dq.quit)
 	dq.wg.Wait()
 
 	n := dq.pq.Len()
 	if n == 0 {
-		return nil
+		return nil, nil
 	}
 	queue := make([]T, 0, n)
+	deadlines := make([]time.Time, 0, n)
 	for 0 < dq.pq.Len() {
 		queue = append(queue, dq.pq[0].Value)
+		deadlines = append(deadlines, dq.pq[0].Deadline)
 		heap.Pop(&dq.pq)
 	}
-	return queue
+	return queue, deadlines
 }
